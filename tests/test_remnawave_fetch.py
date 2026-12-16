@@ -79,7 +79,7 @@ async def test_fetch_user_info_uses_remnawave_3_2_numeric_user_id():
             last_connected_node_uuid=None,
         ),
     )
-    sdk = _sdk_with_users([user])
+    sdk = _sdk_with_users([SimpleNamespace(telegram_id=555), user])
 
     with patch("app.bot.utils.remnawave.RemnawaveSDK", return_value=sdk):
         info = await fetch_user_info(_config(), telegram_id=123456)
@@ -198,3 +198,39 @@ async def test_fetch_user_info_matches_real_remnawave_3_2_http_contract():
     ]
     assert requests[0].url.params["telegramId"] == "123456"
     assert requests[0].url.params["size"] == "1000"
+
+
+@pytest.mark.asyncio
+async def test_unfiltered_page_cannot_supply_a_subscription():
+    foreign = SimpleNamespace(telegram_id=555, subscription_url="foreign")
+    sdk = _sdk_with_users([foreign] * 1000)
+    with patch("app.bot.utils.remnawave.RemnawaveSDK", return_value=sdk):
+        assert await fetch_user_info(_config(), 123456) is None
+    sdk.hwid.get_hwid_user.assert_not_awaited()
+    sdk.bandwidthstats.get_stats_user_usage.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cursor_lookup_checks_every_returned_id():
+    from app.bot.utils.remnawave import _matching_users
+
+    sdk = _sdk_with_users([])
+    match = SimpleNamespace(telegram_id="123456")
+    foreign = SimpleNamespace(telegram_id=None)
+    sdk.users.get_users_stream.side_effect = [
+        SimpleNamespace(users=[foreign], next_cursor=42),
+        SimpleNamespace(users=[foreign, match], next_cursor=None),
+    ]
+    assert await _matching_users(sdk, 123456) == [match]
+    assert sdk.users.get_users_stream.await_args.kwargs["cursor"] == 42
+
+
+@pytest.mark.asyncio
+async def test_repeated_cursor_fails_closed():
+    from app.bot.utils.remnawave import _matching_users
+
+    sdk = _sdk_with_users([])
+    sdk.users.get_users_stream.return_value = SimpleNamespace(users=[], next_cursor=42)
+    with pytest.raises(RuntimeError, match="Repeated"):
+        await _matching_users(sdk, 123456)
+    assert sdk.users.get_users_stream.await_count == 2
