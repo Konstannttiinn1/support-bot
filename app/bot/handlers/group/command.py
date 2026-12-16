@@ -223,7 +223,7 @@ async def handler(message: Message, manager: Manager, redis: RedisStorage) -> No
         info = await fetch_user_info(manager.config.remnawave, user_data.id)
     except RemnawaveLookupError:
         await message.reply(
-            "Не удалось получить данные из Remnawave. Проверьте доступность панели и логи бота."
+            f"Remnawave недоступна. Telegram ID из темы: <code>{int(user_data.id)}</code>"
         )
         return
     if info:
@@ -554,11 +554,15 @@ async def panel_callback(
         await call.answer()
         return
     elif action == "info":
+        owner = await redis.get_by_message_thread_id(call.message.message_thread_id)
+        if not owner or owner.id != user_data.id:
+            await call.answer("Кнопка не соответствует теме обращения.", show_alert=True)
+            return
         try:
             info = await fetch_user_info(manager.config.remnawave, user_data.id)
         except RemnawaveLookupError:
             await call.message.answer(
-                "Не удалось получить данные из Remnawave. Проверьте доступность панели и логи бота."
+                f"Remnawave недоступна. Telegram ID из темы: <code>{int(user_data.id)}</code>"
             )
             await call.answer()
             return
@@ -620,6 +624,9 @@ async def quick_reply_send(
             info = await fetch_user_info(manager.config.remnawave, user_data.id)
         except RemnawaveLookupError:
             await call.answer("Ошибка Remnawave API. Проверьте логи бота.", show_alert=True)
+            return
+        if info and info.users_found > 1:
+            await call.answer("Несколько подписок. Выберите нужную вручную.", show_alert=True)
             return
         subscription_url = info.subscription_url if info else None
         if not subscription_url:

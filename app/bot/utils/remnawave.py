@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import html
+import re
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -207,22 +209,42 @@ async def _fetch_daily_traffic_stats(sdk: RemnawaveSDK, user_id: int) -> DailyTr
     return _extract_daily_traffic_stats(stats, date_label=date_label)
 
 
+async def _matching_users(sdk: RemnawaveSDK, telegram_id: int) -> list:
+    # Some panel versions return the entire stream even with telegramId set.
+    if not isinstance(telegram_id, int) or isinstance(telegram_id, bool) or telegram_id <= 0:
+        raise ValueError("Invalid Telegram ID")
+    target = str(telegram_id)
+    seen = set()
+    params = {}
+    for _ in range(25):
+        page = await sdk.users.get_users_stream(size=1000, telegram_id=target, **params)
+        matches = [u for u in page.users if str(getattr(u, "telegram_id", None)) == target]
+        if matches:
+            return matches
+        cursor = getattr(page, "next_cursor", None)
+        if cursor is None:
+            if getattr(page, "has_more", False):
+                raise RuntimeError("Missing user stream cursor")
+            return []
+        if cursor in seen:
+            raise RuntimeError("Repeated user stream cursor")
+        seen.add(cursor)
+        params["cursor"] = cursor
+    raise RuntimeError("User stream page limit exceeded")
+
+
 async def fetch_user_info(config: RemnawaveConfig, telegram_id: int) -> RemnawaveInfo | None:
     if not is_configured(config):
         return None
 
     sdk = RemnawaveSDK(
-        base_url=config.API_BASE,
+        base_url=re.sub(r"/+api/*$", "/api", config.API_BASE),
         token=config.API_TOKEN,
         caddy_token=config.CADDY_TOKEN,
         ssl_ignore=config.SSL_IGNORE,
     )
     try:
-        page = await sdk.users.get_users_stream(
-            size=1000,
-            telegram_id=str(telegram_id),
-        )
-        users = list(page.users)
+        users = await asyncio.wait_for(_matching_users(sdk, telegram_id), timeout=15)
         if not users:
             return None
 
